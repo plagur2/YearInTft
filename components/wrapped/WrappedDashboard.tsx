@@ -3,8 +3,23 @@
 import { useState } from 'react'
 import type { YearlyStats, ModeStats, RankSummary } from '@/types/stats'
 import ShareCard from './ShareCard'
+import SafeImage from './SafeImage'
 
 type ModeTab = 'all' | 'solo' | 'doubleUp'
+
+interface WrappedDashboardProps {
+  stats: YearlyStats
+  scope: 'year' | 'all'
+  selectedSet: number | 'all'
+  syncing: boolean
+  autoSync: boolean
+  cooldownSec: number
+  onScopeChange: (scope: 'year' | 'all') => void
+  onSetChange: (set: number | 'all') => void
+  onSyncMore: () => void
+  onToggleAutoSync: () => void
+  onPlayStory: () => void
+}
 
 function costBorder(cost: number): string {
   switch (cost) {
@@ -61,10 +76,10 @@ function RankCard({
     >
       <div className="flex flex-col sm:flex-row items-center gap-6">
         <div className="relative h-28 w-28 shrink-0">
-          <img
+          <SafeImage
             src={rank.emblemUrl}
             alt={rank.tier}
-            className="h-full w-full object-contain drop-shadow-2xl"
+            className="h-full w-full object-contain drop-shadow-2xl rounded-2xl"
           />
         </div>
         <div className="flex-1 text-center sm:text-left">
@@ -110,11 +125,17 @@ function RankCard({
 
 export default function WrappedDashboard({
   stats,
+  scope,
+  selectedSet,
+  syncing,
+  autoSync,
+  cooldownSec,
+  onScopeChange,
+  onSetChange,
+  onSyncMore,
+  onToggleAutoSync,
   onPlayStory,
-}: {
-  stats: YearlyStats
-  onPlayStory: () => void
-}) {
+}: WrappedDashboardProps) {
   const [mode, setMode] = useState<ModeTab>('all')
   const active: ModeStats = stats.modes[mode]
   const isDoubleUpTab = mode === 'doubleUp'
@@ -122,6 +143,11 @@ export default function WrappedDashboard({
 
   const maxPlacementCount = Math.max(1, ...active.placementDistribution)
   const maxTeamPlacementCount = Math.max(1, ...stats.doubleUpDetails.teamPlacementDistribution)
+
+  const syncPct =
+    stats.syncStatus.totalAvailable > 0
+      ? Math.round((stats.syncStatus.cachedCount / stats.syncStatus.totalAvailable) * 100)
+      : 100
 
   return (
     <main className="min-h-screen bg-[#070b14] text-white pb-24">
@@ -132,13 +158,13 @@ export default function WrappedDashboard({
         <div className="absolute bottom-0 left-0 h-[28rem] w-[28rem] rounded-full bg-indigo-500/10 blur-3xl" />
       </div>
 
-      <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-8 space-y-12">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-8 space-y-10">
         {/* Hero Header */}
         <header className="relative overflow-hidden rounded-3xl border border-white/15 bg-gradient-to-br from-white/[0.08] via-white/[0.03] to-transparent p-6 sm:p-8 backdrop-blur-md">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div className="flex items-center gap-5">
               <div className="relative">
-                <img
+                <SafeImage
                   src={stats.summoner.profileIconUrl}
                   alt={stats.summoner.name}
                   className="h-20 w-20 rounded-2xl border-2 border-amber-400/70 object-cover shadow-xl"
@@ -152,7 +178,7 @@ export default function WrappedDashboard({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded-full bg-amber-400/15 border border-amber-400/30 px-3 py-0.5 text-xs font-bold uppercase tracking-wider text-amber-300">
-                    Year in TFT {stats.year}
+                    {scope === 'all' ? 'All-Time TFT Career' : `Year in TFT ${stats.year}`}
                   </span>
                   <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-semibold uppercase text-gray-300">
                     {stats.summoner.region.toUpperCase()}
@@ -184,42 +210,147 @@ export default function WrappedDashboard({
             </div>
           </div>
 
-          {/* Mode Filter Tabs */}
-          <div className="mt-8 flex flex-wrap items-center gap-2 border-t border-white/10 pt-5">
-            {(
-              [
-                { id: 'all', label: 'All Games', count: stats.modes.all.totalGames },
-                { id: 'solo', label: 'Solo / Standard', count: stats.modes.solo.totalGames },
-                { id: 'doubleUp', label: 'Double Up', count: stats.modes.doubleUp.totalGames },
-              ] as const
-            ).map((tab) => {
-              const isSelected = mode === tab.id
-              const disabled = tab.count === 0
-              return (
+          {/* Controls: Scope + Set Filter + Mode Filter */}
+          <div className="mt-7 space-y-4 border-t border-white/10 pt-5">
+            {/* Row 1: Timeframe Scope & Set Pills */}
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              {/* Timeframe Scope */}
+              <div className="inline-flex rounded-xl border border-white/15 bg-black/30 p-1">
                 <button
-                  key={tab.id}
-                  onClick={() => !disabled && setMode(tab.id)}
-                  disabled={disabled}
-                  className={`rounded-xl px-4 py-2 text-sm font-bold transition flex items-center gap-2 ${
-                    isSelected
-                      ? tab.id === 'doubleUp'
-                        ? 'bg-cyan-400 text-slate-950 shadow-lg shadow-cyan-500/20'
-                        : 'bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/20'
-                      : 'bg-white/5 text-gray-300 hover:bg-white/10 border border-white/10'
-                  } ${disabled ? 'opacity-35 cursor-not-allowed' : ''}`}
+                  onClick={() => onScopeChange('year')}
+                  className={`rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-bold transition ${
+                    scope === 'year'
+                      ? 'bg-white text-slate-950 shadow'
+                      : 'text-gray-300 hover:text-white'
+                  }`}
                 >
-                  <span>{tab.label}</span>
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 text-xs ${
-                      isSelected ? 'bg-black/20 text-slate-950' : 'bg-white/10 text-gray-300'
+                  This Year ({stats.year})
+                </button>
+                <button
+                  onClick={() => onScopeChange('all')}
+                  className={`rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-bold transition ${
+                    scope === 'all'
+                      ? 'bg-gradient-to-r from-amber-400 to-cyan-400 text-slate-950 shadow'
+                      : 'text-gray-300 hover:text-white'
+                  }`}
+                >
+                  All Sets Ever
+                </button>
+              </div>
+
+              {/* Set Filter Pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  onClick={() => onSetChange('all')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    selectedSet === 'all'
+                      ? 'bg-indigo-400 text-slate-950'
+                      : 'bg-white/5 text-gray-300 hover:bg-white/10 border border-white/10'
+                  }`}
+                >
+                  All Sets ({stats.syncStatus.cachedCount})
+                </button>
+                {stats.setBreakdown.map((s) => (
+                  <button
+                    key={s.setNumber}
+                    onClick={() => onSetChange(s.setNumber)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                      selectedSet === s.setNumber
+                        ? 'bg-indigo-400 text-slate-950'
+                        : 'bg-white/5 text-gray-300 hover:bg-white/10 border border-white/10'
                     }`}
                   >
-                    {tab.count}
-                  </span>
-                </button>
-              )
-            })}
+                    Set {s.setNumber} ({s.totalGames})
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Row 2: Queue Mode Filter Tabs */}
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'all', label: 'All Modes', count: stats.modes.all.totalGames },
+                  { id: 'solo', label: 'Solo / Standard', count: stats.modes.solo.totalGames },
+                  { id: 'doubleUp', label: 'Double Up', count: stats.modes.doubleUp.totalGames },
+                ] as const
+              ).map((tab) => {
+                const isSelected = mode === tab.id
+                const disabled = tab.count === 0
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => !disabled && setMode(tab.id)}
+                    disabled={disabled}
+                    className={`rounded-xl px-4 py-2 text-sm font-bold transition flex items-center gap-2 ${
+                      isSelected
+                        ? tab.id === 'doubleUp'
+                          ? 'bg-cyan-400 text-slate-950 shadow-lg shadow-cyan-500/20'
+                          : 'bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/20'
+                        : 'bg-white/5 text-gray-300 hover:bg-white/10 border border-white/10'
+                    } ${disabled ? 'opacity-35 cursor-not-allowed' : ''}`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 text-xs ${
+                        isSelected ? 'bg-black/20 text-slate-950' : 'bg-white/10 text-gray-300'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
           </div>
+
+          {/* Progressive History Sync Bar */}
+          {stats.syncStatus.remainingCount > 0 && (
+            <div className="mt-5 rounded-2xl border border-indigo-400/30 bg-indigo-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-indigo-200">
+                    Loaded {stats.syncStatus.cachedCount} / {stats.syncStatus.totalAvailable} matches
+                    across {stats.setBreakdown.length} {stats.setBreakdown.length === 1 ? 'set' : 'sets'} ({syncPct}%)
+                  </span>
+                  {stats.syncStatus.rateLimited && (
+                    <span className="text-amber-300 font-semibold">
+                      Riot rate limit pause{cooldownSec > 0 ? ` (${cooldownSec}s)` : ''}
+                    </span>
+                  )}
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-indigo-400 via-cyan-400 to-amber-400 transition-all duration-500"
+                    style={{ width: `${syncPct}%` }}
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={onSyncMore}
+                  disabled={syncing}
+                  className="rounded-xl bg-white/15 hover:bg-white/25 px-3.5 py-2 text-xs font-bold text-white disabled:opacity-50 transition"
+                >
+                  {syncing ? 'Syncing...' : 'Sync +40'}
+                </button>
+                <button
+                  onClick={onToggleAutoSync}
+                  className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                    autoSync
+                      ? 'bg-rose-500 text-white hover:bg-rose-600'
+                      : 'bg-indigo-400 text-slate-950 hover:brightness-110'
+                  }`}
+                >
+                  {autoSync
+                    ? cooldownSec > 0
+                      ? `Stop (${cooldownSec}s)`
+                      : 'Stop Auto-Sync'
+                    : 'Auto-Sync All'}
+                </button>
+              </div>
+            </div>
+          )}
         </header>
 
         {/* KPI Strip */}
@@ -268,6 +399,93 @@ export default function WrappedDashboard({
             accent="text-emerald-300"
           />
         </section>
+
+        {/* Set-by-Set Performance Breakdown */}
+        {stats.setBreakdown.length > 1 && (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-2xl sm:text-3xl font-extrabold text-white">
+                  Performance by Set
+                </h2>
+                <p className="text-sm text-gray-400">
+                  Click any set to filter all stats to that set.
+                </p>
+              </div>
+              {selectedSet !== 'all' && (
+                <button
+                  onClick={() => onSetChange('all')}
+                  className="text-xs font-bold text-indigo-300 hover:text-indigo-200"
+                >
+                  Show All Sets →
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {stats.setBreakdown.map((s) => {
+                const isSelected = selectedSet === s.setNumber
+                return (
+                  <button
+                    key={s.setNumber}
+                    onClick={() => onSetChange(isSelected ? 'all' : s.setNumber)}
+                    className={`text-left rounded-2xl border p-5 transition ${
+                      isSelected
+                        ? 'border-indigo-400 bg-indigo-500/15 shadow-lg shadow-indigo-500/15'
+                        : 'border-white/10 bg-white/[0.04] hover:border-indigo-400/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xl font-black text-white">Set {s.setNumber}</span>
+                      <span className="rounded-lg bg-white/10 px-2.5 py-0.5 text-xs font-bold text-gray-200">
+                        {s.totalGames} games
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-gray-400">
+                      {s.soloGames} Solo · {s.doubleUpGames} Double Up
+                    </p>
+
+                    <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-xl bg-black/25 py-2">
+                        <p className="text-lg font-black text-amber-300">
+                          {s.averagePlacement.toFixed(1)}
+                        </p>
+                        <p className="text-[10px] uppercase text-gray-400">Avg</p>
+                      </div>
+                      <div className="rounded-xl bg-black/25 py-2">
+                        <p className="text-lg font-black text-cyan-300">{s.top4Rate}%</p>
+                        <p className="text-[10px] uppercase text-gray-400">Top 4</p>
+                      </div>
+                      <div className="rounded-xl bg-black/25 py-2">
+                        <p className="text-lg font-black text-yellow-300">{s.winRate}%</p>
+                        <p className="text-[10px] uppercase text-gray-400">Win</p>
+                      </div>
+                    </div>
+
+                    {(s.topChampion || s.topTrait) && (
+                      <div className="mt-4 flex items-center justify-between gap-2 border-t border-white/10 pt-3 text-xs">
+                        {s.topChampion && (
+                          <div className="flex items-center gap-2 min-w-0">
+                            <SafeImage
+                              src={s.topChampion.iconUrl}
+                              alt={s.topChampion.name}
+                              className="h-7 w-7 rounded-lg object-cover border border-white/20 shrink-0"
+                            />
+                            <span className="truncate font-semibold text-gray-200">
+                              {s.topChampion.name}
+                            </span>
+                          </div>
+                        )}
+                        {s.topTrait && (
+                          <span className="truncate text-gray-400">{s.topTrait.name}</span>
+                        )}
+                      </div>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Ranked Arena (Solo + Double Up) */}
         <section className="space-y-4">
@@ -328,7 +546,15 @@ export default function WrappedDashboard({
                     return (
                       <div key={label} className="space-y-1">
                         <div className="flex justify-between text-xs font-semibold">
-                          <span className={idx === 0 ? 'text-amber-300' : idx === 1 ? 'text-cyan-300' : 'text-gray-400'}>
+                          <span
+                            className={
+                              idx === 0
+                                ? 'text-amber-300'
+                                : idx === 1
+                                ? 'text-cyan-300'
+                                : 'text-gray-400'
+                            }
+                          >
                             {label}
                           </span>
                           <span className="text-gray-300">
@@ -359,7 +585,9 @@ export default function WrappedDashboard({
                   Duo Partners ({stats.doubleUpDetails.partners.length})
                 </h3>
                 {stats.doubleUpDetails.partners.length === 0 ? (
-                  <p className="text-sm text-gray-400">No partner metadata found in Double Up games.</p>
+                  <p className="text-sm text-gray-400">
+                    No partner metadata found in Double Up games.
+                  </p>
                 ) : (
                   <div className="space-y-3">
                     {stats.doubleUpDetails.partners.slice(0, 6).map((partner, idx) => (
@@ -380,7 +608,8 @@ export default function WrappedDashboard({
                           <div>
                             <p className="font-bold text-white">{partner.name}</p>
                             <p className="text-xs text-gray-400">
-                              {partner.gamesPlayed} {partner.gamesPlayed === 1 ? 'game' : 'games'} together
+                              {partner.gamesPlayed}{' '}
+                              {partner.gamesPlayed === 1 ? 'game' : 'games'} together
                             </p>
                           </div>
                         </div>
@@ -434,7 +663,8 @@ export default function WrappedDashboard({
 
           <div className="grid grid-cols-8 gap-2 sm:gap-4 items-end h-44 pt-4">
             {active.placementDistribution.map((count, idx) => {
-              const heightPct = count > 0 ? Math.max(10, Math.round((count / maxPlacementCount) * 100)) : 4
+              const heightPct =
+                count > 0 ? Math.max(10, Math.round((count / maxPlacementCount) * 100)) : 4
               return (
                 <div key={idx} className="flex flex-col items-center gap-2 h-full justify-end">
                   <span className="text-xs font-bold text-gray-300">{count}</span>
@@ -469,15 +699,22 @@ export default function WrappedDashboard({
                           key={t.traitId}
                           className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-xs text-gray-200"
                         >
-                          <img src={t.iconUrl} alt={t.name} className="h-3.5 w-3.5 object-contain" />
+                          <SafeImage
+                            src={t.iconUrl}
+                            alt={t.name}
+                            className="h-3.5 w-3.5 object-contain rounded"
+                          />
                           {t.name}
                         </span>
                       ))}
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {comp.coreUnits.map((u) => (
-                        <div key={u.unitId} className="flex items-center gap-1.5 rounded-lg bg-black/30 pr-2.5 border border-white/10">
-                          <img
+                        <div
+                          key={u.unitId}
+                          className="flex items-center gap-1.5 rounded-lg bg-black/30 pr-2.5 border border-white/10"
+                        >
+                          <SafeImage
                             src={u.iconUrl}
                             alt={u.name}
                             className={`h-9 w-9 rounded-lg border-2 object-cover ${costBorder(u.cost)}`}
@@ -522,13 +759,13 @@ export default function WrappedDashboard({
                 >
                   <div className="flex items-center gap-3.5">
                     <div className="relative shrink-0">
-                      <img
+                      <SafeImage
                         src={unit.iconUrl}
                         alt={unit.name}
                         className={`h-16 w-16 rounded-xl border-2 object-cover shadow-lg ${costBorder(unit.cost)}`}
                       />
                       <span className="absolute -top-1.5 -left-1.5 rounded-md bg-[#0b1020] border border-white/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
-                        {unit.cost}g
+                        S{unit.setNumber}
                       </span>
                     </div>
                     <div className="min-w-0 flex-1">
@@ -545,10 +782,10 @@ export default function WrappedDashboard({
                   <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-3">
                     {unit.favoriteItem ? (
                       <div className="flex items-center gap-2 min-w-0">
-                        <img
+                        <SafeImage
                           src={unit.favoriteItem.iconUrl}
                           alt={unit.favoriteItem.name}
-                          className="h-6 w-6 rounded-md border border-white/20"
+                          className="h-6 w-6 rounded-md border border-white/20 shrink-0"
                         />
                         <span className="truncate text-xs text-gray-300">
                           {unit.favoriteItem.name}
@@ -571,7 +808,6 @@ export default function WrappedDashboard({
 
         {/* Traits & Items Side-by-Side */}
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Favorite Traits */}
           <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-6 space-y-4">
             <h2 className="text-2xl font-extrabold text-white">Top Traits</h2>
             <div className="space-y-2.5">
@@ -582,7 +818,11 @@ export default function WrappedDashboard({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 p-2">
-                      <img src={trait.iconUrl} alt={trait.name} className="h-full w-full object-contain" />
+                      <SafeImage
+                        src={trait.iconUrl}
+                        alt={trait.name}
+                        className="h-full w-full object-contain rounded"
+                      />
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -604,7 +844,6 @@ export default function WrappedDashboard({
             </div>
           </div>
 
-          {/* Favorite Items */}
           <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-6 space-y-4">
             <h2 className="text-2xl font-extrabold text-white">Top Items</h2>
             <div className="space-y-2.5">
@@ -614,7 +853,7 @@ export default function WrappedDashboard({
                   className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <img
+                    <SafeImage
                       src={item.iconUrl}
                       alt={item.name}
                       className="h-10 w-10 shrink-0 rounded-xl border border-white/20 object-cover"
@@ -637,7 +876,6 @@ export default function WrappedDashboard({
 
         {/* 3-Star Hall of Fame + Tactician + Achievements */}
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* 3-Star Hall of Fame & Tactician */}
           <div className="space-y-6">
             {stats.playstyle.favoriteLittleLegend && (
               <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-6">
@@ -645,7 +883,7 @@ export default function WrappedDashboard({
                   Favorite Tactician
                 </p>
                 <div className="mt-4 flex items-center gap-4">
-                  <img
+                  <SafeImage
                     src={stats.playstyle.favoriteLittleLegend.iconUrl}
                     alt={stats.playstyle.favoriteLittleLegend.name}
                     className="h-16 w-16 rounded-2xl border-2 border-amber-400/50 object-cover"
@@ -667,7 +905,7 @@ export default function WrappedDashboard({
                 ★★★ 3-Star Hall of Fame
               </p>
               {active.threeStarUnits.length === 0 ? (
-                <p className="text-sm text-gray-400">No 3-star champions hit in this mode yet.</p>
+                <p className="text-sm text-gray-400">No 3-star champions hit in this view yet.</p>
               ) : (
                 <div className="flex flex-wrap gap-3">
                   {active.threeStarUnits.map((u) => (
@@ -675,7 +913,7 @@ export default function WrappedDashboard({
                       key={u.unitId}
                       className="flex items-center gap-2 rounded-xl border border-yellow-400/30 bg-yellow-400/5 pr-3"
                     >
-                      <img
+                      <SafeImage
                         src={u.iconUrl}
                         alt={u.name}
                         className={`h-11 w-11 rounded-xl border-2 object-cover ${costBorder(u.cost)}`}
@@ -693,7 +931,6 @@ export default function WrappedDashboard({
             </div>
           </div>
 
-          {/* Achievements */}
           <div className="lg:col-span-2 rounded-3xl border border-white/10 bg-white/[0.03] p-6 space-y-4">
             <h2 className="text-2xl font-extrabold text-white">Season Achievements</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -736,7 +973,7 @@ export default function WrappedDashboard({
                         : `#${m.placement}`}
                     </span>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span
                           className={`rounded-md px-2 py-0.5 text-[11px] font-bold uppercase ${
                             m.queueType === 'double_up'
@@ -745,6 +982,9 @@ export default function WrappedDashboard({
                           }`}
                         >
                           {m.queueType === 'double_up' ? 'Double Up' : 'Solo'}
+                        </span>
+                        <span className="rounded-md bg-indigo-400/15 px-2 py-0.5 text-[11px] font-bold text-indigo-300">
+                          Set {m.setNumber}
                         </span>
                         {m.partnerName && (
                           <span className="text-xs text-cyan-200">
@@ -762,7 +1002,7 @@ export default function WrappedDashboard({
                   <div className="flex items-center gap-3">
                     {m.carryUnit && (
                       <div className="flex items-center gap-2">
-                        <img
+                        <SafeImage
                           src={m.carryUnit.iconUrl}
                           alt={m.carryUnit.name}
                           className="h-8 w-8 rounded-lg border border-white/20 object-cover"

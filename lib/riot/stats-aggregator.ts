@@ -5,6 +5,8 @@ import type {
   RankSummary,
   DoubleUpDetails,
   DuoPartnerStats,
+  SetBreakdownStats,
+  SyncStatus,
   UnitStats,
   TraitStats,
   ItemStats,
@@ -397,6 +399,7 @@ function aggregateModeStats(
       return {
         matchId: match.metadata.match_id,
         date: new Date(match.info.game_datetime).toISOString(),
+        setNumber: match.info.tft_set_number,
         queueType: getQueueLabel(match, participant),
         placement: participant.placement,
         teamPlacement: isDoubleUp ? Math.ceil(participant.placement / 2) : undefined,
@@ -690,6 +693,68 @@ function computeAchievements(
   return achievements.slice(0, 6)
 }
 
+function buildSetBreakdown(
+  allPlayerMatches: PlayerMatch[],
+  catalog: DDragonCatalog
+): SetBreakdownStats[] {
+  const bySet = new Map<number, PlayerMatch[]>()
+  for (const pm of allPlayerMatches) {
+    const s = pm.match.info.tft_set_number
+    const list = bySet.get(s) || []
+    list.push(pm)
+    bySet.set(s, list)
+  }
+
+  return Array.from(bySet.entries())
+    .sort((a, b) => b[0] - a[0])
+    .map(([setNumber, list]) => {
+      const totalGames = list.length
+      const doubleUpGames = list.filter((m) => m.isDoubleUp).length
+      const soloGames = totalGames - doubleUpGames
+      const avg =
+        list.reduce((sum, m) => sum + m.participant.placement, 0) / totalGames
+      const top4 = list.filter((m) => m.participant.placement <= 4).length
+      const wins = list.filter((m) =>
+        m.isDoubleUp ? m.participant.placement <= 2 : m.participant.placement === 1
+      ).length
+
+      const champCounts = new Map<string, number>()
+      const traitCounts = new Map<string, number>()
+      for (const { participant } of list) {
+        for (const u of participant.units || []) {
+          champCounts.set(u.character_id, (champCounts.get(u.character_id) || 0) + 1)
+        }
+        for (const t of (participant.traits || []).filter(
+          (tr) => tr.style > 0 && !tr.name.includes('UniqueTrait')
+        )) {
+          traitCounts.set(t.name, (traitCounts.get(t.name) || 0) + 1)
+        }
+      }
+
+      const topChampId = Array.from(champCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0]
+      const topTraitId = Array.from(traitCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0]
+
+      const topChampMeta = topChampId ? resolveChampion(catalog, topChampId) : undefined
+      const topTraitMeta = topTraitId ? resolveTrait(catalog, topTraitId) : undefined
+
+      return {
+        setNumber,
+        totalGames,
+        soloGames,
+        doubleUpGames,
+        averagePlacement: Math.round(avg * 10) / 10,
+        top4Rate: Math.round((top4 / totalGames) * 100),
+        winRate: Math.round((wins / totalGames) * 100),
+        topChampion: topChampMeta
+          ? { name: topChampMeta.name, iconUrl: topChampMeta.iconUrl }
+          : undefined,
+        topTrait: topTraitMeta
+          ? { name: topTraitMeta.name, iconUrl: topTraitMeta.iconUrl }
+          : undefined,
+      }
+    })
+}
+
 export function aggregateYearlyStats(
   matches: Match[],
   puuid: string,
@@ -699,9 +764,17 @@ export function aggregateYearlyStats(
   leagueEntries: LeagueEntry[] = [],
   catalog: DDragonCatalog,
   summonerLevel = 0,
-  profileIconId = 29
+  profileIconId = 29,
+  options?: {
+    scope?: 'year' | 'all'
+    selectedSet?: number | 'all'
+    syncStatus?: SyncStatus
+  }
 ): YearlyStats {
-  const playerMatches: PlayerMatch[] = matches
+  const scope = options?.scope ?? 'year'
+  const selectedSet = options?.selectedSet ?? 'all'
+
+  const allPlayerMatches: PlayerMatch[] = matches
     .map((match): PlayerMatch | null => {
       const participant = match.info.participants.find((p) => p.puuid === puuid)
       if (!participant) return null
@@ -716,6 +789,18 @@ export function aggregateYearlyStats(
     })
     .filter((m): m is PlayerMatch => m !== null)
 
+  // Always compute full set breakdown across all loaded matches in scope
+  const setBreakdown = buildSetBreakdown(allPlayerMatches, catalog)
+  const setsPlayed = setBreakdown.map((s) => s.setNumber)
+  const mostPlayedSet =
+    [...setBreakdown].sort((a, b) => b.totalGames - a.totalGames)[0]?.setNumber || 0
+
+  // Filter by selected set if a specific set was requested
+  const playerMatches =
+    selectedSet === 'all'
+      ? allPlayerMatches
+      : allPlayerMatches.filter((m) => m.match.info.tft_set_number === selectedSet)
+
   const soloMatches = playerMatches.filter((m) => !m.isDoubleUp)
   const doubleUpMatches = playerMatches.filter((m) => m.isDoubleUp)
 
@@ -723,15 +808,6 @@ export function aggregateYearlyStats(
   const soloStats = aggregateModeStats(soloMatches, catalog)
   const doubleUpStats = aggregateModeStats(doubleUpMatches, catalog)
   const doubleUpDetails = buildDoubleUpDetails(doubleUpMatches)
-
-  // Sets played
-  const setCounts = new Map<number, number>()
-  playerMatches.forEach(({ match }) => {
-    setCounts.set(match.info.tft_set_number, (setCounts.get(match.info.tft_set_number) || 0) + 1)
-  })
-  const setsPlayed = Array.from(setCounts.keys()).sort((a, b) => b - a)
-  const mostPlayedSet =
-    Array.from(setCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || 0
 
   // Favorite Little Legend (companion)
   const companionCounts = new Map<number, number>()
@@ -768,7 +844,17 @@ export function aggregateYearlyStats(
 
   return {
     year,
+    scope,
+    selectedSet,
     ddragonVersion: catalog.version,
+    syncStatus: options?.syncStatus ?? {
+      totalAvailable: allPlayerMatches.length,
+      cachedCount: allPlayerMatches.length,
+      remainingCount: 0,
+      newlyFetchedCount: 0,
+      rateLimited: false,
+    },
+    setBreakdown,
     summoner: {
       name: summonerName,
       level: summonerLevel,

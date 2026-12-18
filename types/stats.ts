@@ -2,7 +2,11 @@
 
 export interface YearlyStats {
   year: number
+  scope: 'year' | 'all'
+  selectedSet: number | 'all'
   ddragonVersion: string
+  syncStatus: SyncStatus
+  setBreakdown: SetBreakdownStats[]
   summoner: {
     name: string
     level: number
@@ -32,6 +36,33 @@ export interface YearlyStats {
     persona: PlayerPersona
   }
   achievements: Achievement[]
+}
+
+export interface SyncStatus {
+  totalAvailable: number
+  cachedCount: number
+  remainingCount: number
+  newlyFetchedCount: number
+  rateLimited: boolean
+  retryAfterSeconds?: number
+}
+
+export interface SetBreakdownStats {
+  setNumber: number
+  totalGames: number
+  soloGames: number
+  doubleUpGames: number
+  averagePlacement: number
+  top4Rate: number
+  winRate: number
+  topChampion?: {
+    name: string
+    iconUrl: string
+  }
+  topTrait?: {
+    name: string
+    iconUrl: string
+  }
 }
 
 export interface ModeStats {
@@ -163,6 +194,7 @@ export interface CompStats {
 export interface RecentMatchSummary {
   matchId: string
   date: string
+  setNumber: number
   queueType: 'standard' | 'double_up' | 'hyper_roll' | 'other'
   placement: number
   teamPlacement?: number

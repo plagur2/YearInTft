@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getSummonerByName, getMatchesInDateRange, getLeagueEntries } from '@/lib/riot/api'
+import { getSummonerByName, getMatchesProgressively, getLeagueEntries } from '@/lib/riot/api'
 import { aggregateYearlyStats } from '@/lib/riot/stats-aggregator'
 import { getDDragonCatalog } from '@/lib/dataDragon'
 
@@ -8,41 +8,51 @@ export async function GET(request: NextRequest) {
   const name = searchParams.get('name')
   const region = searchParams.get('region') || 'na1'
   const year = parseInt(searchParams.get('year') || new Date().getFullYear().toString(), 10)
+  const scopeParam = searchParams.get('scope') === 'all' ? 'all' : 'year'
+  const setParam = searchParams.get('set') || 'all'
+  const selectedSet: number | 'all' =
+    setParam === 'all' || isNaN(parseInt(setParam, 10)) ? 'all' : parseInt(setParam, 10)
+  const batchParam = parseInt(searchParams.get('batch') || '40', 10)
+  const maxNewFetches = Number.isNaN(batchParam) ? 40 : Math.min(80, Math.max(0, batchParam))
 
   if (!name) {
-    return NextResponse.json(
-      { error: 'Summoner name is required' },
-      { status: 400 }
-    )
+    return NextResponse.json({ error: 'Summoner name is required' }, { status: 400 })
   }
 
   try {
-    // Fetch Data Dragon catalog & summoner in parallel
     const [catalog, summoner] = await Promise.all([
       getDDragonCatalog(),
       getSummonerByName(region, name),
     ])
 
-    // Define date range for the year
-    const startDate = new Date(year, 0, 1)
-    const endDate = new Date(year, 11, 31, 23, 59, 59)
+    const startTime =
+      scopeParam === 'year'
+        ? Math.floor(new Date(Date.UTC(year, 0, 1, 0, 0, 0)).getTime() / 1000)
+        : undefined
+    const endTime =
+      scopeParam === 'year'
+        ? Math.floor(new Date(Date.UTC(year, 11, 31, 23, 59, 59)).getTime() / 1000)
+        : undefined
+    const scopeKey = scopeParam === 'all' ? 'all_time' : `year_${year}`
 
-    // Fetch matches within the date range
-    const matches = await getMatchesInDateRange(
-      region,
-      summoner.puuid,
-      startDate,
-      endDate
-    )
+    const progressive = await getMatchesProgressively(region, summoner.puuid, scopeKey, {
+      startTime,
+      endTime,
+      maxIds: 1000,
+      maxNewFetches,
+    })
 
-    if (matches.length === 0) {
+    if (progressive.matches.length === 0) {
       return NextResponse.json(
-        { error: `No TFT matches found for ${year}` },
-        { status: 404 }
+        {
+          error: progressive.rateLimited
+            ? `Riot API rate limit reached. Try again in ${progressive.retryAfterSeconds || 15}s.`
+            : `No TFT matches found for ${scopeParam === 'all' ? 'All Time' : year}`,
+        },
+        { status: progressive.rateLimited ? 429 : 404 }
       )
     }
 
-    // Fetch league entries (both RANKED_TFT and RANKED_TFT_DOUBLE_UP)
     let leagueEntries = []
     try {
       leagueEntries = await getLeagueEntries(region, summoner.puuid)
@@ -50,9 +60,8 @@ export async function GET(request: NextRequest) {
       console.warn('Failed to fetch league entries:', error)
     }
 
-    // Aggregate stats with resolved Data Dragon names & images
     const stats = aggregateYearlyStats(
-      matches,
+      progressive.matches,
       summoner.puuid,
       summoner.riotId,
       region,
@@ -60,16 +69,25 @@ export async function GET(request: NextRequest) {
       leagueEntries,
       catalog,
       summoner.summonerLevel,
-      summoner.profileIconId
+      summoner.profileIconId,
+      {
+        scope: scopeParam,
+        selectedSet,
+        syncStatus: {
+          totalAvailable: progressive.totalAvailable,
+          cachedCount: progressive.cachedCount,
+          remainingCount: progressive.remainingCount,
+          newlyFetchedCount: progressive.newlyFetchedCount,
+          rateLimited: progressive.rateLimited,
+          retryAfterSeconds: progressive.retryAfterSeconds,
+        },
+      }
     )
 
     return NextResponse.json(stats)
   } catch (error) {
     console.error('Error generating stats:', error)
     const message = error instanceof Error ? error.message : 'Failed to generate stats'
-    return NextResponse.json(
-      { error: message },
-      { status: 500 }
-    )
+    return NextResponse.json({ error: message }, { status: 500 })
   }
 }

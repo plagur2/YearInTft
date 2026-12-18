@@ -52,6 +52,30 @@ function writeLocalCache<T>(namespace: string, key: string, data: T): void {
 // MATCH CACHING
 // ============================================
 
+export async function getAllLocallyCachedMatches(region: string): Promise<any[]> {
+  try {
+    const dir = path.join(CACHE_DIR, 'matches')
+    if (!fs.existsSync(dir)) return []
+    const prefix = `${safeKey(region)}_`
+    const files = fs.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith('.json'))
+    const matches: any[] = []
+    for (const file of files) {
+      try {
+        const raw = fs.readFileSync(path.join(dir, file), 'utf-8')
+        const parsed = JSON.parse(raw) as { data: any }
+        if (parsed?.data?.info?.game_datetime) {
+          matches.push(parsed.data)
+        }
+      } catch {
+        // skip corrupted file
+      }
+    }
+    return matches.sort((a, b) => b.info.game_datetime - a.info.game_datetime)
+  } catch {
+    return []
+  }
+}
+
 export async function getCachedMatch(region: string, matchId: string): Promise<any | null> {
   if (!isDatabaseAvailable()) {
     return readLocalCache('matches', `${region}_${matchId}`)

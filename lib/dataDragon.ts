@@ -1,57 +1,34 @@
 /**
- * Data Dragon CDN utilities for TFT assets
+ * Multi-version Data Dragon CDN utilities for TFT assets across Sets 15–19+
  * https://ddragon.leagueoflegends.com/
  */
 
 export const DEFAULT_DDRAGON_VERSION = '16.24.1'
 export const DDRAGON_BASE_URL = 'https://ddragon.leagueoflegends.com/cdn'
 
-export interface DDragonChampionMeta {
+// Historical patch snapshots to resolve icons & names for older sets (Sets 15, 16, 17, 18, 19)
+const LEGACY_VERSIONS = ['16.16.1', '16.8.1', '15.24.1']
+
+export interface ResolvedChampionMeta {
   id: string
   name: string
-  tier?: number
-  cost?: number
-  image: {
-    full: string
-    icon?: string
-    group?: string
-  }
+  iconUrl: string
+  splashUrl: string
+  cost: number
 }
 
-export interface DDragonItemMeta {
+export interface ResolvedSimpleMeta {
   id: string
   name: string
-  image: {
-    full: string
-    group?: string
-  }
-}
-
-export interface DDragonTraitMeta {
-  id: string
-  name: string
-  image: {
-    full: string
-    group?: string
-  }
-}
-
-export interface DDragonTacticianMeta {
-  id: string
-  name: string
-  tier?: string
-  image: {
-    full: string
-    group?: string
-  }
+  iconUrl: string
 }
 
 export interface DDragonCatalog {
   version: string
-  champions: Record<string, DDragonChampionMeta>
-  items: Record<string, DDragonItemMeta>
-  traits: Record<string, DDragonTraitMeta>
-  tacticians: Record<string, DDragonTacticianMeta>
+  champions: Record<string, ResolvedChampionMeta>
+  items: Record<string, ResolvedSimpleMeta>
+  traits: Record<string, ResolvedSimpleMeta>
+  tacticians: Record<string, ResolvedSimpleMeta>
 }
 
 let cachedCatalog: { data: DDragonCatalog; timestamp: number } | null = null
@@ -74,62 +51,141 @@ export async function getLatestDDragonVersion(): Promise<string> {
   return DEFAULT_DDRAGON_VERSION
 }
 
+async function fetchJsonSafe(url: string): Promise<Record<string, any>> {
+  try {
+    const res = await fetch(url)
+    if (!res.ok) return {}
+    const json = await res.json()
+    return json.data || {}
+  } catch {
+    return {}
+  }
+}
+
 export async function getDDragonCatalog(): Promise<DDragonCatalog> {
   if (cachedCatalog && Date.now() - cachedCatalog.timestamp < CATALOG_TTL_MS) {
     return cachedCatalog.data
   }
 
-  const version = await getLatestDDragonVersion()
-  const base = `${DDRAGON_BASE_URL}/${version}/data/en_US`
+  const latestVersion = await getLatestDDragonVersion()
+  const versionsToLoad = Array.from(new Set([latestVersion, ...LEGACY_VERSIONS]))
 
-  const [champRes, itemRes, traitRes, tactRes] = await Promise.all([
-    fetch(`${base}/tft-champion.json`).catch(() => null),
-    fetch(`${base}/tft-item.json`).catch(() => null),
-    fetch(`${base}/tft-trait.json`).catch(() => null),
-    fetch(`${base}/tft-tactician.json`).catch(() => null),
-  ])
+  const champions: Record<string, ResolvedChampionMeta> = {}
+  const items: Record<string, ResolvedSimpleMeta> = {}
+  const traits: Record<string, ResolvedSimpleMeta> = {}
+  const tacticians: Record<string, ResolvedSimpleMeta> = {}
 
-  const champions = champRes?.ok ? (await champRes.json()).data || {} : {}
-  const items = itemRes?.ok ? (await itemRes.json()).data || {} : {}
-  const traits = traitRes?.ok ? (await traitRes.json()).data || {} : {}
-  const tacticians = tactRes?.ok ? (await tactRes.json()).data || {} : {}
+  // Load newest first, then backfill older sets from historical versions
+  await Promise.all(
+    versionsToLoad.map(async (ver) => {
+      const base = `${DDRAGON_BASE_URL}/${ver}/data/en_US`
+      const [champData, itemData, traitData, tactData] = await Promise.all([
+        fetchJsonSafe(`${base}/tft-champion.json`),
+        fetchJsonSafe(`${base}/tft-item.json`),
+        fetchJsonSafe(`${base}/tft-trait.json`),
+        ver === latestVersion
+          ? fetchJsonSafe(`${base}/tft-tactician.json`)
+          : Promise.resolve({} as Record<string, any>),
+      ])
 
-  const catalog: DDragonCatalog = { version, champions, items, traits, tacticians }
+      return { ver, champData, itemData, traitData, tactData }
+    })
+  ).then((results) => {
+    // Process in order: newest version takes priority
+    for (const { ver, champData, itemData, traitData, tactData } of results) {
+      for (const [key, entry] of Object.entries(champData)) {
+        const id: string = entry?.id || key
+        const lower = id.toLowerCase()
+        if (!champions[lower]) {
+          const iconFile = entry?.image?.icon || entry?.image?.full || `${id}.png`
+          const splashFile = entry?.image?.full || iconFile
+          champions[lower] = {
+            id,
+            name: entry?.name || formatFallbackName(id),
+            iconUrl: `${DDRAGON_BASE_URL}/${ver}/img/tft-champion/${iconFile}`,
+            splashUrl: `${DDRAGON_BASE_URL}/${ver}/img/tft-champion/${splashFile}`,
+            cost: entry?.cost ?? entry?.tier ?? 1,
+          }
+        }
+      }
+
+      for (const [key, entry] of Object.entries(itemData)) {
+        const id: string = entry?.id || key
+        const lower = id.toLowerCase()
+        if (!items[lower]) {
+          const file = entry?.image?.full || `${id}.png`
+          items[lower] = {
+            id,
+            name: entry?.name || formatFallbackName(id),
+            iconUrl: `${DDRAGON_BASE_URL}/${ver}/img/tft-item/${file}`,
+          }
+        }
+      }
+
+      for (const [key, entry] of Object.entries(traitData)) {
+        const id: string = entry?.id || key
+        const lower = id.toLowerCase()
+        if (!traits[lower]) {
+          const file = entry?.image?.full || `${id}.png`
+          traits[lower] = {
+            id,
+            name: entry?.name || formatFallbackName(id),
+            iconUrl: `${DDRAGON_BASE_URL}/${ver}/img/tft-trait/${file}`,
+          }
+        }
+      }
+
+      for (const [key, entry] of Object.entries(tactData)) {
+        const id: string = String(entry?.id || key)
+        if (!tacticians[id]) {
+          const file = entry?.image?.full || `${id}.png`
+          tacticians[id] = {
+            id,
+            name: entry?.name || `Tactician #${id}`,
+            iconUrl: `${DDRAGON_BASE_URL}/${ver}/img/tft-tactician/${file}`,
+          }
+        }
+      }
+    }
+  })
+
+  const catalog: DDragonCatalog = {
+    version: latestVersion,
+    champions,
+    items,
+    traits,
+    tacticians,
+  }
   cachedCatalog = { data: catalog, timestamp: Date.now() }
   return catalog
 }
 
 /**
- * Clean fallback formatting when an ID isn't in Data Dragon (e.g. older set)
+ * Clean fallback formatting when an ID isn't in Data Dragon
  */
 export function formatFallbackName(rawId: string): string {
-  return rawId
-    .replace(/^(TFT\d+_|DA_\d+_|DA_|TFT_Item_|TFT\d+_Item_|TFT_Trait_)/i, '')
-    .replace(/_UniqueTrait$/i, '')
-    .replace(/\d+$/, '')
-    .replace(/_/g, ' ')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .trim() || rawId
+  return (
+    rawId
+      .replace(/^(TFT\d+_|DA_\d+_|DA_|TFT_Item_|TFT\d+_Item_|TFT_Trait_|TFT\d+_Trait_)/i, '')
+      .replace(/_UniqueTrait$/i, '')
+      .replace(/\d+$/, '')
+      .replace(/_/g, ' ')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .trim() || rawId
+  )
 }
 
 export function resolveChampion(
   catalog: DDragonCatalog,
   characterId: string
 ): { name: string; iconUrl: string; splashUrl: string; cost: number } {
-  const entry =
-    catalog.champions[characterId] ||
-    Object.values(catalog.champions).find(
-      (c) => c.id.toLowerCase() === characterId.toLowerCase()
-    )
-
+  const entry = catalog.champions[characterId.toLowerCase()]
   if (entry) {
-    const iconFile = entry.image?.icon || entry.image?.full || `${characterId}.png`
-    const splashFile = entry.image?.full || iconFile
     return {
-      name: entry.name || formatFallbackName(characterId),
-      iconUrl: `${DDRAGON_BASE_URL}/${catalog.version}/img/tft-champion/${iconFile}`,
-      splashUrl: `${DDRAGON_BASE_URL}/${catalog.version}/img/tft-champion/${splashFile}`,
-      cost: entry.cost ?? entry.tier ?? 1,
+      name: entry.name,
+      iconUrl: entry.iconUrl,
+      splashUrl: entry.splashUrl,
+      cost: entry.cost,
     }
   }
 
@@ -145,15 +201,9 @@ export function resolveItem(
   catalog: DDragonCatalog,
   itemId: string
 ): { name: string; iconUrl: string } {
-  const entry =
-    catalog.items[itemId] ||
-    Object.values(catalog.items).find((i) => i.id.toLowerCase() === itemId.toLowerCase())
-
+  const entry = catalog.items[itemId.toLowerCase()]
   if (entry) {
-    return {
-      name: entry.name || formatFallbackName(itemId),
-      iconUrl: `${DDRAGON_BASE_URL}/${catalog.version}/img/tft-item/${entry.image?.full || `${itemId}.png`}`,
-    }
+    return { name: entry.name, iconUrl: entry.iconUrl }
   }
 
   return {
@@ -166,15 +216,9 @@ export function resolveTrait(
   catalog: DDragonCatalog,
   traitId: string
 ): { name: string; iconUrl: string } {
-  const entry =
-    catalog.traits[traitId] ||
-    Object.values(catalog.traits).find((t) => t.id.toLowerCase() === traitId.toLowerCase())
-
+  const entry = catalog.traits[traitId.toLowerCase()]
   if (entry) {
-    return {
-      name: entry.name || formatFallbackName(traitId),
-      iconUrl: `${DDRAGON_BASE_URL}/${catalog.version}/img/tft-trait/${entry.image?.full || `${traitId}.png`}`,
-    }
+    return { name: entry.name, iconUrl: entry.iconUrl }
   }
 
   return {
@@ -189,10 +233,7 @@ export function resolveTactician(
 ): { name: string; iconUrl: string } {
   const entry = catalog.tacticians[String(tacticianId)]
   if (entry) {
-    return {
-      name: entry.name,
-      iconUrl: `${DDRAGON_BASE_URL}/${catalog.version}/img/tft-tactician/${entry.image?.full || `${tacticianId}.png`}`,
-    }
+    return { name: entry.name, iconUrl: entry.iconUrl }
   }
   return {
     name: `Tactician #${tacticianId}`,
@@ -220,6 +261,9 @@ export function getRankEmblemImage(tier: string, version = DEFAULT_DDRAGON_VERSI
   return `${DDRAGON_BASE_URL}/${version}/img/tft-regalia/${file}.png`
 }
 
-export function getProfileIconImage(profileIconId: number, version = DEFAULT_DDRAGON_VERSION): string {
+export function getProfileIconImage(
+  profileIconId: number,
+  version = DEFAULT_DDRAGON_VERSION
+): string {
   return `${DDRAGON_BASE_URL}/${version}/img/profileicon/${profileIconId}.png`
 }
