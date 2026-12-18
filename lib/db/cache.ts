@@ -1,12 +1,51 @@
+import fs from 'fs'
+import path from 'path'
 import { sql, isDatabaseAvailable } from './client'
 
 // Cache TTL settings (in milliseconds)
 const TTL = {
   SUMMONER: 24 * 60 * 60 * 1000, // 24 hours
-  MATCH_IDS: 60 * 60 * 1000, // 1 hour (increased from 5 minutes for year-in-review)
-  RIOT_ACCOUNT: 7 * 24 * 60 * 60 * 1000, // 7 days (Riot IDs rarely change)
-  LEAGUE_ENTRIES: 60 * 60 * 1000, // 1 hour (ranked data changes frequently)
+  MATCH_IDS: 30 * 60 * 1000, // 30 minutes
+  RIOT_ACCOUNT: 7 * 24 * 60 * 60 * 1000, // 7 days
+  LEAGUE_ENTRIES: 30 * 60 * 1000, // 30 minutes
   // Matches never expire (games are immutable)
+}
+
+// ============================================
+// LOCAL DISK CACHE FALLBACK (when Postgres is not configured)
+// ============================================
+const CACHE_DIR = path.join(process.cwd(), '.cache')
+
+function safeKey(key: string): string {
+  return key.replace(/[^a-zA-Z0-9._-]/g, '_')
+}
+
+function readLocalCache<T>(namespace: string, key: string, ttlMs?: number): T | null {
+  try {
+    const filePath = path.join(CACHE_DIR, namespace, `${safeKey(key)}.json`)
+    if (!fs.existsSync(filePath)) return null
+    const raw = fs.readFileSync(filePath, 'utf-8')
+    const parsed = JSON.parse(raw) as { timestamp: number; data: T }
+    if (ttlMs && Date.now() - parsed.timestamp > ttlMs) {
+      return null
+    }
+    return parsed.data
+  } catch {
+    return null
+  }
+}
+
+function writeLocalCache<T>(namespace: string, key: string, data: T): void {
+  try {
+    const dir = path.join(CACHE_DIR, namespace)
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true })
+    }
+    const filePath = path.join(dir, `${safeKey(key)}.json`)
+    fs.writeFileSync(filePath, JSON.stringify({ timestamp: Date.now(), data }))
+  } catch {
+    // Non-fatal in read-only environments (e.g. serverless)
+  }
 }
 
 // ============================================
@@ -14,7 +53,9 @@ const TTL = {
 // ============================================
 
 export async function getCachedMatch(region: string, matchId: string): Promise<any | null> {
-  if (!isDatabaseAvailable()) return null
+  if (!isDatabaseAvailable()) {
+    return readLocalCache('matches', `${region}_${matchId}`)
+  }
 
   try {
     const result = await sql`
@@ -24,11 +65,9 @@ export async function getCachedMatch(region: string, matchId: string): Promise<a
     `
 
     if (result.rows && result.rows.length > 0) {
-      console.log(`[Cache] Hit: Match ${matchId}`)
       return result.rows[0].match_data
     }
 
-    console.log(`[Cache] Miss: Match ${matchId}`)
     return null
   } catch (error) {
     console.error(`[Cache] Error retrieving match ${matchId}:`, error)
@@ -37,7 +76,10 @@ export async function getCachedMatch(region: string, matchId: string): Promise<a
 }
 
 export async function cacheMatch(region: string, matchId: string, matchData: any): Promise<void> {
-  if (!isDatabaseAvailable()) return
+  if (!isDatabaseAvailable()) {
+    writeLocalCache('matches', `${region}_${matchId}`, matchData)
+    return
+  }
 
   try {
     const gameDatetime = new Date(matchData.info.game_datetime)
@@ -47,8 +89,6 @@ export async function cacheMatch(region: string, matchId: string, matchData: any
       VALUES (${matchId}, ${region}, ${JSON.stringify(matchData)}, ${gameDatetime.toISOString()})
       ON CONFLICT (match_id) DO NOTHING
     `
-
-    console.log(`[Cache] Stored: Match ${matchId}`)
   } catch (error) {
     console.error(`[Cache] Error storing match ${matchId}:`, error)
   }
@@ -59,7 +99,9 @@ export async function cacheMatch(region: string, matchId: string, matchData: any
 // ============================================
 
 export async function getCachedSummoner(region: string, puuid: string): Promise<any | null> {
-  if (!isDatabaseAvailable()) return null
+  if (!isDatabaseAvailable()) {
+    return readLocalCache('summoners', `${region}_${puuid}`, TTL.SUMMONER)
+  }
 
   try {
     const result = await sql`
@@ -71,16 +113,9 @@ export async function getCachedSummoner(region: string, puuid: string): Promise<
     if (result.rows && result.rows.length > 0) {
       const cached = result.rows[0]
       const age = Date.now() - new Date(cached.updated_at).getTime()
-
-      // Check if cache is still valid
       if (age < TTL.SUMMONER) {
-        console.log(`[Cache] Hit: Summoner ${puuid} (age: ${Math.round(age / 1000 / 60)}m)`)
         return cached.summoner_data
-      } else {
-        console.log(`[Cache] Expired: Summoner ${puuid}`)
       }
-    } else {
-      console.log(`[Cache] Miss: Summoner ${puuid}`)
     }
 
     return null
@@ -97,7 +132,10 @@ export async function cacheSummoner(
   gameName?: string,
   tagLine?: string
 ): Promise<void> {
-  if (!isDatabaseAvailable()) return
+  if (!isDatabaseAvailable()) {
+    writeLocalCache('summoners', `${region}_${puuid}`, summonerData)
+    return
+  }
 
   try {
     await sql`
@@ -117,8 +155,6 @@ export async function cacheSummoner(
         tag_line = ${tagLine || null},
         updated_at = NOW()
     `
-
-    console.log(`[Cache] Stored: Summoner ${puuid}`)
   } catch (error) {
     console.error(`[Cache] Error storing summoner ${puuid}:`, error)
   }
@@ -129,7 +165,9 @@ export async function cacheSummoner(
 // ============================================
 
 export async function getCachedMatchIds(region: string, puuid: string): Promise<string[] | null> {
-  if (!isDatabaseAvailable()) return null
+  if (!isDatabaseAvailable()) {
+    return readLocalCache<string[]>('match_ids', `${region}_${puuid}`, TTL.MATCH_IDS)
+  }
 
   try {
     const result = await sql`
@@ -141,16 +179,9 @@ export async function getCachedMatchIds(region: string, puuid: string): Promise<
     if (result.rows && result.rows.length > 0) {
       const cached = result.rows[0]
       const age = Date.now() - new Date(cached.created_at).getTime()
-
-      // Check if cache is still valid
       if (age < TTL.MATCH_IDS) {
-        console.log(`[Cache] Hit: Match IDs for ${puuid} (age: ${Math.round(age / 1000)}s)`)
         return cached.match_ids as string[]
-      } else {
-        console.log(`[Cache] Expired: Match IDs for ${puuid}`)
       }
-    } else {
-      console.log(`[Cache] Miss: Match IDs for ${puuid}`)
     }
 
     return null
@@ -161,7 +192,10 @@ export async function getCachedMatchIds(region: string, puuid: string): Promise<
 }
 
 export async function cacheMatchIds(region: string, puuid: string, matchIds: string[]): Promise<void> {
-  if (!isDatabaseAvailable()) return
+  if (!isDatabaseAvailable()) {
+    writeLocalCache('match_ids', `${region}_${puuid}`, matchIds)
+    return
+  }
 
   try {
     await sql`
@@ -172,8 +206,6 @@ export async function cacheMatchIds(region: string, puuid: string, matchIds: str
         match_ids = ${JSON.stringify(matchIds)},
         created_at = NOW()
     `
-
-    console.log(`[Cache] Stored: Match IDs for ${puuid} (${matchIds.length} IDs)`)
   } catch (error) {
     console.error(`[Cache] Error storing match IDs for ${puuid}:`, error)
   }
@@ -188,35 +220,32 @@ export async function getCachedRiotAccount(
   gameName: string,
   tagLine: string
 ): Promise<any | null> {
-  if (!isDatabaseAvailable()) return null
+  if (!isDatabaseAvailable()) {
+    return readLocalCache(
+      'accounts',
+      `${region}_${gameName.toLowerCase()}_${tagLine.toLowerCase()}`,
+      TTL.RIOT_ACCOUNT
+    )
+  }
 
   try {
     const result = await sql`
       SELECT puuid, account_data, updated_at
       FROM riot_accounts
-      WHERE game_name = ${gameName}
-        AND tag_line = ${tagLine}
+      WHERE LOWER(game_name) = LOWER(${gameName})
+        AND LOWER(tag_line) = LOWER(${tagLine})
         AND region = ${region}
     `
 
     if (result.rows && result.rows.length > 0) {
       const cached = result.rows[0]
       const age = Date.now() - new Date(cached.updated_at).getTime()
-
-      // Check if cache is still valid
       if (age < TTL.RIOT_ACCOUNT) {
-        console.log(
-          `[Cache] Hit: Riot Account ${gameName}#${tagLine} (age: ${Math.round(age / 1000 / 60 / 60)}h)`
-        )
         return {
           puuid: cached.puuid,
           ...cached.account_data,
         }
-      } else {
-        console.log(`[Cache] Expired: Riot Account ${gameName}#${tagLine}`)
       }
-    } else {
-      console.log(`[Cache] Miss: Riot Account ${gameName}#${tagLine}`)
     }
 
     return null
@@ -233,7 +262,14 @@ export async function cacheRiotAccount(
   puuid: string,
   accountData: any
 ): Promise<void> {
-  if (!isDatabaseAvailable()) return
+  if (!isDatabaseAvailable()) {
+    writeLocalCache(
+      'accounts',
+      `${region}_${gameName.toLowerCase()}_${tagLine.toLowerCase()}`,
+      { puuid, ...accountData }
+    )
+    return
+  }
 
   try {
     await sql`
@@ -252,8 +288,6 @@ export async function cacheRiotAccount(
         account_data = ${JSON.stringify(accountData)},
         updated_at = NOW()
     `
-
-    console.log(`[Cache] Stored: Riot Account ${gameName}#${tagLine} -> ${puuid}`)
   } catch (error) {
     console.error(`[Cache] Error storing Riot Account ${gameName}#${tagLine}:`, error)
   }
@@ -263,58 +297,54 @@ export async function cacheRiotAccount(
 // LEAGUE ENTRIES CACHING
 // ============================================
 
-export async function getCachedLeagueEntries(region: string, summonerId: string): Promise<any[] | null> {
-  if (!isDatabaseAvailable()) return null
+export async function getCachedLeagueEntries(region: string, puuid: string): Promise<any[] | null> {
+  if (!isDatabaseAvailable()) {
+    return readLocalCache<any[]>('league_entries', `${region}_${puuid}`, TTL.LEAGUE_ENTRIES)
+  }
 
   try {
     const result = await sql`
       SELECT league_data, updated_at
       FROM league_entries
-      WHERE summoner_id = ${summonerId} AND region = ${region}
+      WHERE summoner_id = ${puuid} AND region = ${region}
     `
 
     if (result.rows && result.rows.length > 0) {
       const cached = result.rows[0]
       const age = Date.now() - new Date(cached.updated_at).getTime()
-
-      // Check if cache is still valid
       if (age < TTL.LEAGUE_ENTRIES) {
-        console.log(`[Cache] Hit: League Entries for ${summonerId} (age: ${Math.round(age / 1000 / 60)}m)`)
         return cached.league_data as any[]
-      } else {
-        console.log(`[Cache] Expired: League Entries for ${summonerId}`)
       }
-    } else {
-      console.log(`[Cache] Miss: League Entries for ${summonerId}`)
     }
 
     return null
   } catch (error) {
-    console.error(`[Cache] Error retrieving league entries for ${summonerId}:`, error)
+    console.error(`[Cache] Error retrieving league entries for ${puuid}:`, error)
     return null
   }
 }
 
 export async function cacheLeagueEntries(
   region: string,
-  summonerId: string,
+  puuid: string,
   leagueData: any[]
 ): Promise<void> {
-  if (!isDatabaseAvailable()) return
+  if (!isDatabaseAvailable()) {
+    writeLocalCache('league_entries', `${region}_${puuid}`, leagueData)
+    return
+  }
 
   try {
     await sql`
       INSERT INTO league_entries (summoner_id, region, league_data, updated_at)
-      VALUES (${summonerId}, ${region}, ${JSON.stringify(leagueData)}, NOW())
+      VALUES (${puuid}, ${region}, ${JSON.stringify(leagueData)}, NOW())
       ON CONFLICT (summoner_id, region)
       DO UPDATE SET
         league_data = ${JSON.stringify(leagueData)},
         updated_at = NOW()
     `
-
-    console.log(`[Cache] Stored: League Entries for ${summonerId}`)
   } catch (error) {
-    console.error(`[Cache] Error storing league entries for ${summonerId}:`, error)
+    console.error(`[Cache] Error storing league entries for ${puuid}:`, error)
   }
 }
 
@@ -326,17 +356,11 @@ export async function cleanupExpiredCache(): Promise<void> {
   if (!isDatabaseAvailable()) return
 
   try {
-    // Clean up old match ID lists (older than 2 hours)
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
-
-    const result = await sql`
+    await sql`
       DELETE FROM match_id_lists
       WHERE created_at < ${twoHoursAgo}
     `
-
-    if (result.rowCount && result.rowCount > 0) {
-      console.log(`[Cache] Cleanup: Removed ${result.rowCount} expired match ID lists`)
-    }
   } catch (error) {
     console.error('[Cache] Error during cleanup:', error)
   }

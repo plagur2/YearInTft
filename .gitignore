@@ -26,6 +26,7 @@ yarn-error.log*
 # local env files
 .env*.local
 .env
+.cache/
 
 # Claude Code local settings
 .claude/settings.local.json

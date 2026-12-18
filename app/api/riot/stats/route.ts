@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSummonerByName, getMatchesInDateRange, getLeagueEntries } from '@/lib/riot/api'
 import { aggregateYearlyStats } from '@/lib/riot/stats-aggregator'
+import { getDDragonCatalog } from '@/lib/dataDragon'
 
 export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams
   const name = searchParams.get('name')
   const region = searchParams.get('region') || 'na1'
-  const year = parseInt(searchParams.get('year') || new Date().getFullYear().toString())
+  const year = parseInt(searchParams.get('year') || new Date().getFullYear().toString(), 10)
 
   if (!name) {
     return NextResponse.json(
@@ -16,8 +17,11 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    // Get summoner data
-    const summoner = await getSummonerByName(region, name)
+    // Fetch Data Dragon catalog & summoner in parallel
+    const [catalog, summoner] = await Promise.all([
+      getDDragonCatalog(),
+      getSummonerByName(region, name),
+    ])
 
     // Define date range for the year
     const startDate = new Date(year, 0, 1)
@@ -33,32 +37,38 @@ export async function GET(request: NextRequest) {
 
     if (matches.length === 0) {
       return NextResponse.json(
-        { error: 'No matches found for the specified year' },
+        { error: `No TFT matches found for ${year}` },
         { status: 404 }
       )
     }
 
-    // Fetch league entries (ranked data) using PUUID
+    // Fetch league entries (both RANKED_TFT and RANKED_TFT_DOUBLE_UP)
     let leagueEntries = []
     try {
       leagueEntries = await getLeagueEntries(region, summoner.puuid)
     } catch (error) {
       console.warn('Failed to fetch league entries:', error)
-      // Continue without ranked data - will show as unranked
     }
 
-    // Aggregate stats
-    const stats = aggregateYearlyStats(matches, summoner.puuid, summoner.riotId, leagueEntries)
-
-    // Add summoner info from API
-    stats.summoner.level = summoner.summonerLevel
-    stats.summoner.profileIconId = summoner.profileIconId
+    // Aggregate stats with resolved Data Dragon names & images
+    const stats = aggregateYearlyStats(
+      matches,
+      summoner.puuid,
+      summoner.riotId,
+      region,
+      year,
+      leagueEntries,
+      catalog,
+      summoner.summonerLevel,
+      summoner.profileIconId
+    )
 
     return NextResponse.json(stats)
   } catch (error) {
     console.error('Error generating stats:', error)
+    const message = error instanceof Error ? error.message : 'Failed to generate stats'
     return NextResponse.json(
-      { error: 'Failed to generate stats' },
+      { error: message },
       { status: 500 }
     )
   }
